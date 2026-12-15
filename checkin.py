@@ -517,6 +517,59 @@ def push_yunhu(token: str, recv_id: str, title: str, content: str) -> bool:
     )
 
 
+def push_webhook(title: str, content: str) -> bool:
+    """
+    自定义 Webhook 推送（通用 HTTP JSON 通道）。
+
+    WEBHOOK_URL     : 目标地址，由运行环境配置
+    WEBHOOK_HEADERS : JSON 对象字符串，如 {"Authorization":"Bearer xxx"}
+    WEBHOOK_BODY    : JSON 对象模板，支持 {title}/{content}/{text} 占位符；
+                      占位符替换为 JSON 字符串内层（去首尾引号），避免破坏结构。
+    成功判定：2xx 即成功。
+    """
+    url = os.getenv("WEBHOOK_URL", "").strip()
+    if not url:
+        return False
+
+    headers: Dict[str, str] = {}
+    raw_headers = os.getenv("WEBHOOK_HEADERS", "").strip()
+    if raw_headers:
+        try:
+            parsed = json.loads(raw_headers)
+            if isinstance(parsed, dict):
+                headers = {str(k): str(v) for k, v in parsed.items()}
+            else:
+                logger.warning("WEBHOOK_HEADERS 不是 JSON 对象，已忽略")
+        except ValueError:
+            logger.warning("WEBHOOK_HEADERS 解析失败（需为合法 JSON 对象），已忽略")
+
+    text = f"{title}\n\n{content}"
+    payload: Dict[str, Any] = {"title": title, "content": content, "text": text}
+    template = os.getenv("WEBHOOK_BODY", "").strip()
+    if template:
+        rendered = template
+        for ph, val in (("{title}", title), ("{content}", content), ("{text}", text)):
+            # json.dumps(...)[1:-1] 取字符串内层，等价于 JS JSON.stringify().slice(1,-1)
+            rendered = rendered.replace(ph, json.dumps(val, ensure_ascii=False)[1:-1])
+        try:
+            parsed = json.loads(rendered)
+            if isinstance(parsed, dict):
+                payload = parsed
+            else:
+                logger.warning("WEBHOOK_BODY 解析后不是 JSON 对象，已回退默认请求体")
+        except ValueError:
+            logger.warning("WEBHOOK_BODY 解析失败，已回退默认请求体")
+
+    return _push_request(
+        "自定义 Webhook",
+        url,
+        json_payload=payload,
+        headers=headers or None,
+        success_check=lambda resp, r: r.ok,  # 2xx 即成功
+        fail_msg_keys=("message", "msg", "description"),
+    )
+
+
 # ==================== 推送渠道配置（L3：数据驱动，便于扩展/维护） ====================
 # 每个条目: (渠道名, 触发所需的 env 变量列表, 推送调用闭包)
 PUSH_CHANNELS: List[Tuple[str, List[str], Callable[[str, str], bool]]] = [
@@ -536,6 +589,8 @@ PUSH_CHANNELS: List[Tuple[str, List[str], Callable[[str, str], bool]]] = [
      lambda t, c: push_wecom_bot(os.getenv("WECOM_BOT_WEBHOOK", ""), t, c)),
     ("云湖机器人", ["YUNHU_TOKEN", "YUNHU_RECV_ID"],
      lambda t, c: push_yunhu(os.getenv("YUNHU_TOKEN", ""), os.getenv("YUNHU_RECV_ID", ""), t, c)),
+    ("自定义 Webhook", ["WEBHOOK_URL"],
+     lambda t, c: push_webhook(t, c)),
 ]
 
 
